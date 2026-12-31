@@ -20,6 +20,7 @@ from . import db
 log = logging.getLogger("equal.embed")
 MODEL = os.getenv("EMBED_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
 _state: dict = {"model": None, "loading": False, "error": None}
+_inference_lock = threading.Lock()
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS memory_vectors (id TEXT PRIMARY KEY, model TEXT, vec BLOB)"""
 
@@ -69,11 +70,16 @@ def load_async() -> None:
 
 
 def embed(texts: list[str]) -> np.ndarray | None:
-    m = _state["model"]
-    if m is None or not texts or live():
+    if not texts or not ready():
         return None
     from .names import to_latin
-    vecs = np.array(list(m.embed([f"{t} {to_latin(t)}" if to_latin(t) != t else t for t in texts])), dtype=np.float32)
+    # Fastembed already uses ONNX runtime threads; avoid concurrent inference on the same model.
+    with _inference_lock:
+        if not ready():  # a voice call may have started while we waited
+            return None
+        m = _state["model"]
+        expanded = [f"{t} {latin}" if (latin := to_latin(t)) != t else t for t in texts]
+        vecs = np.array(list(m.embed(expanded)), dtype=np.float32)
     vecs /= np.linalg.norm(vecs, axis=1, keepdims=True) + 1e-9
     return vecs
 

@@ -71,7 +71,9 @@ DEFAULT_USER_MODEL: dict[str, Any] = {
 
 
 def init() -> None:
-    db.conn().executescript(SCHEMA)
+    # Context preparation now runs on worker threads; serialize schema setup with the shared connection.
+    with db._lock:
+        db.conn().executescript(SCHEMA)
 
 
 # ---- user model ---------------------------------------------------------------------------------------
