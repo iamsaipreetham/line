@@ -203,7 +203,7 @@ class Supervisor:
     async def _execute(self, task: dict, attachments: list[dict], given_plan: "Plan | None" = None,
                        record_reply: bool = False) -> None:
         self._set_task(task, status="PLANNING")
-        snapshot = memory.context_snapshot(task["instruction"])
+        snapshot = await asyncio.to_thread(memory.context_snapshot, task["instruction"])
         bus.publish("context.retrieved", {"people": len(snapshot["people"]),
                                           "memories": [m["content"][:120] for m in snapshot["relevant_memories"]]},
                     task_id=task["id"], actor="memory")
@@ -254,7 +254,7 @@ class Supervisor:
         shared = "\n".join(f"<shared_content kind=\"{a.get('kind')}\">\n{a.get('text', '')[:3000]}\n</shared_content>"
                            for a in attachments)
         from . import context
-        layers = context.build(task, snapshot)
+        layers = await context.build_async(task, snapshot)
         task["_layers"] = layers           # workers get a scoped slice of the same context
         user = (f"{context.render(layers)}\n\n"
                 "Use browser steps for laptop or web work. Select the phone only for actions explicitly aimed at it "

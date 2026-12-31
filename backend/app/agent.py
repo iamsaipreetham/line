@@ -97,24 +97,28 @@ How to work:
 - Keep tool names out of replies. Use plain text. If a personal fact isn't available, say so."""
 
 _specs: dict[str, dict] | None = None
+_specs_lock = asyncio.Lock()
 
 
 async def tool_specs() -> dict[str, dict]:
     """name -> {schema, description, readonly}, read once from the MCP server (descriptions = tool docstrings)."""
     global _specs
     if _specs is None:
-        from .mcp_tools import mcp
-        _specs = {}
-        from . import groww
-        for t in await mcp.list_tools():
-            # Groww tools stay visible even before keys exist: they answer "Groww isn't connected yet" honestly. Hiding them made the
-            # agent improvise through the browser and claim "I've started checking your portfolio" / "preparing the order".
-            if t.name == "summarize_inbox":
-                continue                  # read_inbox + the agent's own summary is faster; the background digest stays for run_task plans
-            ann = getattr(t, "annotations", None)
-            _specs[t.name] = {"description": (t.description or "")[:1000],
-                              "schema": t.input_schema or {"type": "object", "properties": {}},
-                              "readonly": bool(getattr(ann, "read_only_hint", False))}
+        async with _specs_lock:
+            if _specs is None:
+                from .mcp_tools import mcp
+                specs = {}
+                for t in await mcp.list_tools():
+                    # Groww tools stay visible even before keys exist: they answer "Groww isn't connected yet" honestly. Hiding them made the
+                    # agent improvise through the browser and claim "I've started checking your portfolio" / "preparing the order".
+                    if t.name == "summarize_inbox":
+                        continue                  # read_inbox + the agent's own summary is faster; the background digest stays for run_task plans
+                    ann = getattr(t, "annotations", None)
+                    specs[t.name] = {"description": (t.description or "")[:1000],
+                                     "schema": t.input_schema or {"type": "object", "properties": {}},
+                                     "readonly": bool(getattr(ann, "read_only_hint", False))}
+                # Publish only after success: waiting turns see the whole list, and failure/cancellation permits retry.
+                _specs = specs
     from . import mcp_hub                         # outside MCP servers (PC control) join as soon as they are ready
     return {**_specs, **mcp_hub.specs()}
 
@@ -227,7 +231,7 @@ async def warmup() -> None:
                 await p._get().models.retrieve(p._smart)        # result is irrelevant: it opens + keeps the connection
             except Exception:
                 pass
-        context.build({"id": "", "instruction": "warm up", "origin_device": None, "session_id": sessions.current_id()},
+        await context.build_async({"id": "", "instruction": "warm up", "origin_device": None, "session_id": sessions.current_id()},
                       publish=False)
         log.info("agent warmed up")
     except Exception as e:
@@ -333,7 +337,7 @@ async def run(text: str, *, device: str = "", session_id: str | None = None, tas
         from .persona import ASK_POLICY, ROUTING_RULES, SPOKEN_STYLE, TOOL_RULES
         system = SPOKEN_STYLE + "\n" + TOOL_RULES + "\n" + ROUTING_RULES + "\n" + ASK_POLICY
     else:
-        layers = context.build({"id": task_id or "", "instruction": text, "origin_device": device or None,
+        layers = await context.build_async({"id": task_id or "", "instruction": text, "origin_device": device or None,
                                 "session_id": session_id or sessions.current_id()}, publish=False)
         from .persona import ASK_POLICY
         system = SYSTEM + "\n" + ASK_POLICY + "\n\n" + context.render(layers)

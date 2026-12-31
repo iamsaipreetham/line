@@ -17,6 +17,7 @@ layer) for the trace page, so you can see exactly what the planner was given."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 from . import db
@@ -91,11 +92,26 @@ def build(task: dict, snapshot: dict | None = None, *, publish: bool = True) -> 
               "session": _session(task.get("session_id")), "recent": recent}
     layers = {k: _clip(v or "", BUDGET[k]) for k, v in layers.items()}
     if publish:
-        from .events import bus
-        bus.publish("context.built", {"chars": {k: len(v) for k, v in layers.items()},
-                                      "total": sum(len(v) for v in layers.values()),
-                                      "memories": [m["content"][:100] for m in snapshot.get("relevant_memories", [])][:6]},
-                    task_id=task.get("id"), actor="context")
+        _publish_built(task, snapshot, layers)
+    return layers
+
+
+def _publish_built(task: dict, snapshot: dict, layers: dict[str, str]) -> None:
+    from .events import bus
+    bus.publish("context.built", {"chars": {k: len(v) for k, v in layers.items()},
+                                  "total": sum(len(v) for v in layers.values()),
+                                  "memories": [m["content"][:100] for m in snapshot.get("relevant_memories", [])][:6]},
+                task_id=task.get("id"), actor="context")
+
+
+async def build_async(task: dict, snapshot: dict | None = None, *, publish: bool = True) -> dict[str, str]:
+    """Keep database/name matching/embedding work off the event loop; publish only after a non-cancelled build."""
+    if publish and not snapshot:
+        from . import memory
+        snapshot = await asyncio.to_thread(memory.context_snapshot, task["instruction"])
+    layers = await asyncio.to_thread(build, task, snapshot, publish=False)
+    if publish:
+        _publish_built(task, snapshot or {}, layers)
     return layers
 
 
